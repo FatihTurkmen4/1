@@ -1,0 +1,557 @@
+import java.io.*;
+import java.util.*;
+
+
+enum Difficulty { KOLAY, ORTA, ZOR }
+enum Category { MATEMATIK, FKB, TURKCE }
+
+class ScoreManager {
+    private static final String FILE_NAME = "skorlar.txt";
+
+    public static List<Student> loadLeaderboard() {
+        List<Student> list = new ArrayList<>();
+        File file = new File(FILE_NAME);
+
+        if (!file.exists()) return list;
+
+        try (BufferedReader br = new BufferedReader(new FileReader(file))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                String[] parts = line.split(",");
+                if (parts.length == 5) {
+                    String name = parts[0];
+                    String id = parts[1];
+                    Category cat = Category.valueOf(parts[2]);
+                    double score = Double.parseDouble(parts[3]);
+                    long time = Long.parseLong(parts[4]);
+
+                    Student s = new Student(name, id, cat);
+                    s.setResult(score, time);
+                    list.add(s);
+                }
+            }
+        } catch (IOException e) {
+            System.out.println("Dosya okuma hatası: " + e.getMessage());
+        }
+        return list;
+    }
+
+    public static void saveScore(Student s) {
+        try (BufferedWriter bw = new BufferedWriter(new FileWriter(FILE_NAME, true))) {
+            bw.write(s.toCSV());
+            bw.newLine();
+        } catch (IOException e) {
+            System.out.println("Kayıt hatası: " + e.getMessage());
+        }
+    }
+}
+
+class Student implements Comparable<Student> {
+    private String name;
+    private String id;
+    private Category category;
+    private double score;
+    private long completionTimeSeconds;
+
+    public Student(String name, String id, Category category) {
+        this.name = name;
+        this.id = id;
+        this.category = category;
+    }
+
+    public void setResult(double score, long completionTimeSeconds) {
+        this.score = score;
+        this.completionTimeSeconds = completionTimeSeconds;
+    }
+
+    public String toCSV() {
+        return name + "," + id + "," + category + "," + score + "," + completionTimeSeconds;
+    }
+
+    @Override
+    public int compareTo(Student other) {
+        if (this.score != other.score) {
+            return Double.compare(other.score, this.score);
+        }
+        return Long.compare(this.completionTimeSeconds, other.completionTimeSeconds);
+    }
+}
+
+
+abstract class Question {
+    protected String text;
+    protected Difficulty difficulty;
+    protected Category category;
+
+    public Question(String text, Difficulty difficulty, Category category) {
+        this.text = text;
+        this.difficulty = difficulty;
+        this.category = category;
+    }
+
+    public abstract boolean checkAnswer(String answer);
+    public abstract String getCorrectAnswerText();
+
+    public void displayQuestion() {
+        System.out.println("[" + category + " - " + difficulty + "] " + text);
+    }
+
+    public Difficulty getDifficulty() { return difficulty; }
+    public Category getCategory() { return category; }
+    public String getText() { return text; }
+}
+
+class MultipleChoiceQuestion extends Question {
+    private String[] options;
+    private String correctOption;
+
+    public MultipleChoiceQuestion(String text, Difficulty diff, Category cat, String[] options, String correctOption) {
+        super(text, diff, cat);
+        this.options = options;
+        this.correctOption = correctOption;
+    }
+
+    @Override
+    public void displayQuestion() {
+        super.displayQuestion();
+        char ch = 'A';
+        for (String opt : options) {
+            System.out.println(ch + ") " + opt);
+            ch++;
+        }
+    }
+
+    @Override
+    public boolean checkAnswer(String answer) {
+        return answer.equalsIgnoreCase(correctOption);
+    }
+
+    @Override
+    public String getCorrectAnswerText() {
+        return correctOption;
+    }
+}
+
+class TrueFalseQuestion extends Question {
+    private String correctAnswer;
+
+    public TrueFalseQuestion(String text, Difficulty diff, Category cat, String correctAnswer) {
+        super(text, diff, cat);
+        this.correctAnswer = correctAnswer;
+    }
+
+    @Override
+    public void displayQuestion() {
+        super.displayQuestion();
+        System.out.println("D) Doğru  Y) Yanlış");
+    }
+
+    @Override
+    public boolean checkAnswer(String answer) {
+        return answer.equalsIgnoreCase(correctAnswer);
+    }
+
+    @Override
+    public String getCorrectAnswerText() {
+        return correctAnswer;
+    }
+}
+
+class QuestionBank {
+    private List<Question> allQuestions = new ArrayList<>();
+
+    public void addQuestion(Question q) {
+        allQuestions.add(q);
+    }
+
+    public List<Question> getFilteredQuestions(Category cat, Difficulty diff, Class<?> type, int count) {
+        List<Question> temp = new ArrayList<>();
+        for (Question q : allQuestions) {
+            if (q.getCategory() == cat && q.getDifficulty() == diff && type.isInstance(q)) {
+                temp.add(q);
+            }
+        }
+        Collections.shuffle(temp);
+
+        if (count > temp.size()) {
+            String soruTipi = (type == MultipleChoiceQuestion.class) ? "Çoktan Seçmeli" : "Doğru/Yanlış";
+            System.out.println("\n*** UYARI: Havuzda yeterli soru yok! ***");
+            System.out.println("İstenen: " + count + " | Bulunan: " + temp.size() + " (" + soruTipi + ")");
+            return temp;
+        }
+        return temp.subList(0, count);
+    }
+}
+
+class Quiz {
+    class QuizRecord {
+        Question question;
+        String userAnswer;
+        boolean isCorrect;
+
+        public QuizRecord(Question q, String u, boolean c) {
+            this.question = q; this.userAnswer = u; this.isCorrect = c;
+        }
+    }
+
+    private List<Question> questions = new ArrayList<>();
+    private List<QuizRecord> reportCard = new ArrayList<>();
+    private Student student;
+    private int timeLimitSeconds;
+
+    public Quiz(Student student, int timeLimitSeconds) {
+        this.student = student;
+        this.timeLimitSeconds = timeLimitSeconds;
+    }
+
+    public void addQuestions(List<Question> qList) {
+        questions.addAll(qList);
+    }
+
+    public void start() {
+        if (questions.isEmpty()) {
+            System.out.println("HATA: Soru yüklenemedi.");
+            return;
+        }
+
+        Scanner scanner = new Scanner(System.in);
+        int correctCount = 0;
+        long startTime = System.currentTimeMillis();
+
+        Collections.shuffle(questions);
+
+        System.out.println("\n=== SINAV BAŞLADI ===");
+        System.out.println("Süre: " + (timeLimitSeconds / 60) + " Dakika (" + timeLimitSeconds + " saniye)");
+        System.out.println("-------------------------------------");
+
+        for (Question q : questions) {
+            if ((System.currentTimeMillis() - startTime) / 1000 >= timeLimitSeconds) {
+                System.out.println("\n!!! SÜRE DOLDU !!!");
+                break;
+            }
+
+            long elapsed = (System.currentTimeMillis() - startTime) / 1000;
+            long remaining = timeLimitSeconds - elapsed;
+            System.out.println("\n(Kalan Süre: " + (remaining/60) + " dk " + (remaining%60) + " sn)");
+
+            q.displayQuestion();
+            System.out.print("Cevap: ");
+            String answer = scanner.next();
+
+            if ((System.currentTimeMillis() - startTime) / 1000 >= timeLimitSeconds) {
+                System.out.println("\n!!! SÜRE DOLDU (Cevap geçersiz) !!!");
+                break;
+            }
+
+            boolean isCorrect = q.checkAnswer(answer);
+            if (isCorrect) {
+                System.out.println(">> Doğru!");
+                correctCount++;
+            } else {
+                System.out.println(">> Yanlış!");
+            }
+
+            reportCard.add(new QuizRecord(q, answer, isCorrect));
+        }
+
+        long totalDuration = (System.currentTimeMillis() - startTime) / 1000;
+        double score = (questions.size() == 0) ? 0 : ((double) correctCount / questions.size()) * 100;
+
+        student.setResult(score, totalDuration);
+        ScoreManager.saveScore(student);
+
+        System.out.println("\n=== SINAV SONUCU ===");
+        System.out.println("Puan: " + score);
+        System.out.println("Kayıt: Başarıyla skorlar.txt dosyasına işlendi.");
+
+        showDetailedReport();
+    }
+
+    private void showDetailedReport() {
+        System.out.println("\n------------------------------------------------");
+        System.out.println("               DETAYLI KARNE                    ");
+        System.out.println("------------------------------------------------");
+        int index = 1;
+        for (QuizRecord rec : reportCard) {
+            String status = rec.isCorrect ? "✅ DOĞRU" : "❌ YANLIŞ";
+            System.out.println(index + ". Soru: " + rec.question.getText());
+            System.out.println("   Senin Cevabın: " + rec.userAnswer + " | " + status);
+
+            if (!rec.isCorrect) {
+                System.out.println("   Doğru Cevap:   " + rec.question.getCorrectAnswerText());
+            }
+            System.out.println("------------------------------------------------");
+            index++;
+        }
+
+        if (reportCard.size() < questions.size()) {
+            System.out.println("⚠️ " + (questions.size() - reportCard.size()) + " soru süre yetmediği için boş bırakıldı.");
+        }
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        Scanner scanner = new Scanner(System.in);
+        QuestionBank bank = new QuestionBank();
+
+        List<Student> leaderboard = ScoreManager.loadLeaderboard();
+
+        bank.addQuestion(new MultipleChoiceQuestion("5*5?", Difficulty.KOLAY, Category.MATEMATIK, new String[]{"20","25","30","35"}, "B"));
+        bank.addQuestion(new MultipleChoiceQuestion("36+45?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"71","91","82","81"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("97-38?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"59","69","58","49"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("80/5?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"15","20","16","17"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("45+55-10*5",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"50","450","400","40"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("İşlemlerden hangisinin sonucu 70’e daha yakındır?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"29+35","46+27","56+33","37+43"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("38+x=69 ise x kaçtır?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"21","41","107","31"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("4/6'sı 24 olan sayı kaçtır ?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"16","24","36","40"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir baba ile oğlunun bugünkü yaşları toplamı 48'dir. Baba, oğlunun 3 katı yaşında olduğuna göre, oğlu kaç yaşındadır?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"10","11","12","13"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Haftaiçinde günde 7 soru haftasonları günde 15 soru çözen Ahmet bir haftada kaç soru çözer?",Difficulty.KOLAY,Category.MATEMATIK,new String[]{"65","70","75","60"},"A"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("3(x−2)+4=19 denklemini sağlayan x değeri kaçtır?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"3","5","9","7"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir dik üçgenin dik kenarları 6 cm ve 8 cm ise, hipotenüs uzunluğu kaç cm'dir?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"10","14","48","12"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hangi sayının %20'sinin 3 fazlası 15 eder?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"75","60","45","50"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("2^x = 32 ve 3^y = 81 ise, x + y kaçtır?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"7","8","9","113"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir sınıftaki kız öğrencilerin sayısı, erkek öğrencilerin sayısının 2 katından 5 eksiktir. Sınıfta 13 kız öğrenci varsa, kaç erkek öğrenci vardır?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"21","8","4","9"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("2x + y = 10 ve x - y = 5 denklem sistemini sağlayan x değeri kaçtır?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"3","0","5","15"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("f(x) = 2x - 3 ve g(x) = x + 4 ise, (fog)(2) değeri kaçtır? (Yani f(g(2)))",Difficulty.ORTA,Category.MATEMATIK,new String[]{"5","6","9","11"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("2x−1<3x+4 eşitsizliğinin en geniş çözüm aralığı nedir?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"x > -5","x < -5","x > 3","x < 5"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("A işçisi bir işi 3 saatte, B işçisi aynı işi 6 saatte bitiriyor. İkisi birlikte çalışırsa iş kaç saatte biter?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"4,5","2","9","1,5"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir dikdörtgenin alanı 24 cm^2 ve kısa kenarı 4 cm'dir. Bu dikdörtgenin çevresi kaç cm'dir?",Difficulty.ORTA,Category.MATEMATIK,new String[]{"24","10","12","20"},"D"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("f(x) = ln((x^2) + 1) fonksiyonunun türevi f'(x) nedir?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"1/((x^2)+1)","2x/(x^2)+1)","e^((x^2)+1)","2"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion(" ∫x(e^x)dx integralinin sonucu nedir?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"e^x + C","x(e^x) - (e^x) + C","x(e^x) + C","( (x^2) / 2) (e^x) + C"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir fonksiyonun Gradyanı (∇f) aşağıdakilerden hangisidir?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"Fonksiyonun altındaki alandır.","Fonksiyonun teğetinin eğimidir.","Kısmi türevlerden oluşan bir vektördür.","Bir skaler sayıdır."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("İki vektörün Skaler Çarpımı (Dot Product) 0 ise bu vektörler nasıldır?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"Paralel","Zıt Yönlü","Eşit","Dik (Ortogonal)"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir matrisin determinantı 0 ise, bu matris için aşağıdakilerden hangisi söylenebilir?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"Tersi (Inverse) yoktur (Singülerdir).","Birim matristir.","Özdeğerleri toplamı 0'dır.","Tüm elemanları 0'dır."},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("y′ = y diferansiyel denkleminin genel çözümü nedir?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"y = e^(2x)","y = (x^2) / 2 + C","y = C (e^x)","y = x + C"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Sanal birim i için, i^4 kaçtır?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"1","-1","i","-i"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("A matrisi 2x3, B matrisi 3x4 boyutundadır. AxB çarpım matrisinin boyutu nedir?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"Çarpılamaz","2x3","3x3","2x4"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("y′′ + 4y = 0 diferansiyel denkleminin karakteristik denkleminin kökleri nedir?",Difficulty.ZOR,Category.MATEMATIK,new String[]{"r = 4, r = 0","r = 2i, r = -2i","r = 2, r = -2","r = 2"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Türev x^2?", Difficulty.ZOR, Category.MATEMATIK, new String[]{"x","2x","x^2","x/2"}, "B"));
+
+        bank.addQuestion(new TrueFalseQuestion("En küçük asal sayı 1'dir.",Difficulty.KOLAY,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("İki tek sayının toplamı her zaman çift bir sayıdır.",Difficulty.KOLAY,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Bir karenin tüm iç açıları 90 derecedir.",Difficulty.KOLAY,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Bir sayıyı 0'a bölersek sonuç 0 olur.",Difficulty.KOLAY,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Yarım metre 500 santimetredir.",Difficulty.KOLAY,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("7 kere 8, 54 eder.",Difficulty.KOLAY,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Matematikte pi sayısı yaklaşık 3,14 olarak kabul edilir.",Difficulty.KOLAY,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Bir deste 10 adettir.",Difficulty.KOLAY,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Çıkarma işleminde sayıların yeri değişirse sonuç değişmez.",Difficulty.KOLAY,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Negatif iki sayının çarpımı pozitif sonuç verir.",Difficulty.KOLAY,Category.MATEMATIK,"D"));
+
+        bank.addQuestion(new TrueFalseQuestion("Pi sayısı tam sayıdır.", Difficulty.ORTA, Category.MATEMATIK, "Y"));
+        bank.addQuestion(new TrueFalseQuestion("f(x) = 2x - 5 fonksiyonunun tersi f^(-1)(x) = 5x-2'dir",Difficulty.ORTA,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("log_2(32) - log_3(27) işleminin sonucu 2'dir",Difficulty.ORTA,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("|2x - 6| < 8 eşitsizliğinin çözüm aralığı (-1,7)'dir",Difficulty.ORTA,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Bir sınıftaki öğrencilerin %40'ı erkektir. Sınıfta 18 kız öğrenci olduğuna göre sınıf mevcudu 30'dur",Difficulty.ORTA,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("x^2 - 7x + 12 = 0 denkleminin kökleri toplamı -7'dir.",Difficulty.ORTA,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("(8! - 7!) / 6! işleminin sonucu 49'dur.",Difficulty.ORTA,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("2^(x+3) = 64 olduğuna göre x = 3'tür",Difficulty.ORTA,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("0 kişilik bir sınıfta 12 kişi İngilizce, 10 kişi Almanca, 4 kişi ise her iki dili biliyor. Hiçbir dili bilmeyen kişi sayısı 4'tür.",Difficulty.ORTA,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("z = 3 - 4i karmaşık sayısının modülü (orijine uzaklığı) |z| = 72dir ",Difficulty.ORTA,Category.MATEMATIK,"Y"));
+
+        bank.addQuestion(new TrueFalseQuestion("x^2 + y^2 = 4 çemberi üzerinde, f(x,y) = 3x + 4y fonksiyonunun alabileceği en büyük değer 10'dur.",Difficulty.ZOR,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("(x^2 + y)dx + (x - 2y)dy = 0 diferansiyel denklemi tam (Exact) diferansiyeldir.",Difficulty.ZOR,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Green Teoremi, bir kapalı eğri üzerindeki eğrisel integrali, o eğrinin sınırladığı bölge üzerindeki iki katlı integrale (Double Integral) dönüştürür.",Difficulty.ZOR,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("f(x) = ln(1+x) fonksiyonunun Maclaurin serisindeki x^3'lü terimin katsayısı 1/3'tür.",Difficulty.ZOR,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("y'' - 2y' + y = 0 diferansiyel denkleminin genel çözümü y = c_1 e^x + c_2 x e^x şeklindedir.",Difficulty.ZOR,Category.MATEMATIK,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Bir A matrisinin özdeğerleri (eigenvalues) 3, 4 ve 5 ise, A^(-1) matrisinin özdeğerleri 9,16,25'dir.",Difficulty.ZOR,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Cayley-Hamilton Teoremi determinant, özdeğerlerin çarpımıdır.",Difficulty.ZOR,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Rank-Nullity Teoremine göre, 5x7 boyutunda bir matrisin rankı 3 ise, sıfır uzayının (null space) boyutu 5'dir.",Difficulty.ZOR,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Bir hastalık testinin doğruluğu %99'dur (hasta ise %99 pozitif, değilse %99 negatif). Toplumda hastalığın görülme oranı %0.1 ise, testi pozitif çıkan birinin gerçekten hasta olma olasılığı yaklaşık %0.1'dir.",Difficulty.ZOR,Category.MATEMATIK,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Ayrık matematikte, 5 farklı mektup 3 farklı posta kutusuna 5^3 farklı şekilde atılabilir.",Difficulty.ZOR,Category.MATEMATIK,"Y"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("Fizikte kuvvetin birimi aşağıdakilerden hangisidir?",Difficulty.KOLAY,Category.FKB,new String[]{"Newton","Joule","Pascal","Watt"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir cismin birim zamanda aldığı yola ne ad verilir?",Difficulty.KOLAY,Category.FKB,new String[]{"İvme","Kuvvet","Sürat","Enerji"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hareket halindeki bir cismin hareketine zıt yönde etki eden ve onu yavaşlatan kuvvete ne denir?",Difficulty.KOLAY,Category.FKB,new String[]{"Manyetik Kuvvet","Yerçekimi Kuvveti","Kaldırma Kuvveti","Sürtünme Kuvveti"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki enerji kaynaklarından hangisi 'yenilenebilir' enerji kaynağıdır?",Difficulty.KOLAY,Category.FKB,new String[]{"Güneş Enerjisi","Petrol","Doğalgaz","Kömür"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Suyun kimyasal formülü aşağıdakilerden hangisidir?",Difficulty.KOLAY,Category.FKB,new String[]{"H2O","NaCl","O2","CO2"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Atomun merkezinde bulunan ve pozitif yüklü olan tanecik hangisidir?",Difficulty.KOLAY,Category.FKB,new String[]{"İyon","Proton","Nötron","Elektron"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Birden fazla maddenin kimyasal özellikleri değişmeden bir araya gelmesiyle ne oluşur?",Difficulty.KOLAY,Category.FKB,new String[]{"Bileşik","Karışım","Alaşım","Atom"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Canlıların en küçük yapı birimi nedir?",Difficulty.KOLAY,Category.FKB,new String[]{"Hücre","Organ","Sistem","Doku"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bitkilerin güneş ışığını kullanarak kendi besinlerini üretmesine ne ad verilir?",Difficulty.KOLAY,Category.FKB,new String[]{"Sindirim","Fotosentez","Solunum","Boşaltım"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hücrede enerji üretiminden sorumlu organel hangisidir?",Difficulty.KOLAY,Category.FKB,new String[]{"Koful","Mitokondri","Çekirdek","Ribozom"},"B"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("Bir elektrik devresinde direncin artması, gerilim sabitken akımı nasıl etkiler (Ohm Yasası)?",Difficulty.ORTA,Category.FKB,new String[]{"Akım değişmez.","Akım önce artar sonra azalır.","Akım azalır.","Akım artar."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Isı ve sıcaklık arasındaki temel fark nedir?",Difficulty.ORTA,Category.FKB,new String[]{"Isı termometre ile ölçülür, sıcaklık kalorimetre ile ölçülür.","İkisi de aynı kavramdır.","Isı bir enerji türüdür, sıcaklık ise moleküllerin ortalama kinetik enerjisinin bir ölçüsüdür.","Sıcaklık bir enerji türüdür, ısı bir ölçümdür."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Işığın az yoğun ortamdan çok yoğun ortama geçerken izlediği yol nasıldır?",Difficulty.ORTA,Category.FKB,new String[]{"Normale yaklaşarak kırılır.","Tam yansıma yapar.","Normalden uzaklaşarak kırılır.","Doğrultusunu değiştirmeden geçer."},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Sürtünme ile elektriklenmede, nötr bir cam çubuk ipek kumaşa sürtüldüğünde yük dağılımı nasıl olur?",Difficulty.ORTA,Category.FKB,new String[]{"Yük alışverişi olmaz.","Cam (+), İpek (-) yüklenir.","Her ikisi de (+) yüklenir.","Cam (-), İpek (+) yüklenir."},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Atomun yapısında bulunan izotop kavramı neyi ifade eder?",Difficulty.ORTA,Category.FKB,new String[]{"Hem proton hem nötron sayıları aynı olan atomlar.","Elektron sayıları farklı olan iyonlar.","Proton sayıları farklı, nötron sayıları aynı olan atomlar.","Proton sayıları aynı, nötron sayıları farklı olan atomlar."},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Periyodik cetvelde 1. grupta (alkali metaller) yukarıdan aşağıya inildikçe hangi özellik artar?",Difficulty.ORTA,Category.FKB,new String[]{"Atom çapı","Elektronegatiflik","İyonlaşma enerjisi","Ametalik özellik"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Soygazlar neden kimyasal tepkimeye girmeye isteksizdir?",Difficulty.ORTA,Category.FKB,new String[]{"Doğada bulunmadıkları için.","Son yörüngeleri elektronla tam dolu olduğu için.","Proton sayıları çok az olduğu için.","Çekirdeklerinde nötron olmadığı için."},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Mitoz bölünme ile mayoz bölünme arasındaki temel farklardan biri nedir?",Difficulty.ORTA,Category.FKB,new String[]{"Mitozda kromozom sayısı yarıya iner, mayozda sabit kalır.","Mayoz bölünme tek aşamada gerçekleşir.","Mitoz vücut hücrelerinde, mayoz üreme ana hücrelerinde görülür.","Mitoz sonucu 4 hücre, mayoz sonucu 2 hücre oluşur."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("DNA'nın yapısında bulunan organik bazlardan hangisi RNA'da bulunmaz?",Difficulty.ORTA,Category.FKB,new String[]{"Timin","Sitozin","Adenin","Guanin"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hangi vitaminin eksikliği gece körlüğüne neden olur?",Difficulty.ORTA,Category.FKB,new String[]{"C Vitamini","A Vitamini","B Vitamini","D Vitamini"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hücre zarından madde geçişlerinde enerji (ATP) harcanarak yapılan taşıma şekli hangisidir?",Difficulty.ORTA,Category.FKB,new String[]{"Aktif Taşıma","Ozmoz","Difüzyon","Kolaylaştırılmış Difüzyon"},"A"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("Bir sığacın (kondansatör) levhaları arasına, dielektrik katsayısı havanınkinden büyük olan bir yalıtkan madde konuluyor. Sığaç bir üretece bağlıyken bu işlem yapılırsa, sığacın yükü (q) ve sığası (C) nasıl değişir?",Difficulty.ZOR,Category.FKB,new String[]{"C değişmez, q artar","C artar, q değişmez","C azalır, q azalır","C artar, q artar"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Young deneyinde (çift yarıkta girişim), ekran ile fant arasındaki ortamın kırıcılık indisi artırılırsa saçak genişliği nasıl değişir?",Difficulty.ZOR,Category.FKB,new String[]{"Artar","Önce artar sonra azalır","Azalır","Değişmez"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Termodinamiğin ikinci yasasına göre, izole bir sistemin entropisi zamanla nasıl değişir?",Difficulty.ZOR,Category.FKB,new String[]{"Sıfıra yaklaşır","Sabit kalır veya artar","Zamanla azalır","Sürekli azalır ve sonra artar"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Özel görelilik teorisine göre, ışık hızına yakın bir hızla hareket eden bir uzay gemisindeki saat, Dünya'daki durgun bir gözlemciye göre nasıl işler?",Difficulty.ZOR,Category.FKB,new String[]{"Daha hızlı işler","Geriye doğru işler","Aynı hızda işler","Daha yavaş işler (Zaman genişlemesi)"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hız denklemi r = k.[A].[B]^2 olan bir tepkime için, A'nın derişimi 2 katına, B'nin derişimi yarıya indirilirse tepkime hızı nasıl değişir?",Difficulty.ZOR,Category.FKB,new String[]{"4 katına çıkar","Yarıya iner","2 katına çıkar","Değişmez"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Gibbs serbest enerjisi değişimi (ΔG) negatif olan bir tepkime için aşağıdakilerden hangisi kesinlikle söylenebilir?",Difficulty.ZOR,Category.FKB,new String[]{"Tepkime istemlidir","Tepkime çok hızlıdır","Tepkime ekzotermiktir","Tepkime istemsizdir"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Redoks tepkimelerinde, indirgen madde tepkime sırasında nasıl bir değişim geçirir?",Difficulty.ZOR,Category.FKB,new String[]{"Elektron alır ve indirgenir","Elektron verir ve yükseltgenir","Elektron verir ve yükseltgenir","Elektron alır ve yükseltgenir"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("DNA replikasyonu sırasında, kesintili zincirde (Okazaki parçaları) oluşan DNA parçalarını birbirine bağlayan enzim hangisidir?",Difficulty.ZOR,Category.FKB,new String[]{"DNA Polimeraz","Helikaz","DNA Ligaz","RNA Polimeraz"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Bir popülasyonun büyüme hızı grafiğinde, birey sayısı taşıma kapasitesine yaklaştıkça büyüme hızının azaldığı görülüyorsa, bu hangi büyüme eğrisidir?",Difficulty.ZOR,Category.FKB,new String[]{"Negatif büyüme","Doğrusal büyüme","J tipi büyüme eğrisi","S tipi (Lojistik) büyüme eğrisi"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Sinir hücresinde (nöron) bir impuls iletildikten sonra, hücrenin tekrar eski haline dönmesi (repolarizasyon) sürecinde hangi iyon hareketi baskındır?",Difficulty.ZOR,Category.FKB,new String[]{"Kalsiyumun hücre içine girmesi","Sodyum (Na+) kapılarının açılıp Na+'nın içeri girmesi","Klor iyonlarının içeri girmesi","Potasyum (K+) kapılarının açılıp K+'nın dışarı çıkması"},"D"));
+
+        bank.addQuestion(new TrueFalseQuestion("Fizikte kuvvetin birimi Newton'dur.",Difficulty.KOLAY,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Sıcaklığı ölçmek için kullanılan alet termometredir",Difficulty.KOLAY,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Ses en hızlı gaz ortamda yayılır.",Difficulty.KOLAY,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Mıknatısın kuzey (N) ve güney (S) kutupları birbirine yaklaştırılırsa birbirini iter.",Difficulty.KOLAY,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Oksijen (O2) bir 'bileşik' örneğidir",Difficulty.KOLAY,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Periyodik tabloda 'H' harfi ile gösterilen element hidrojendir.",Difficulty.KOLAY,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Diş macunu ve sabun gibi maddeler bazik maddelerdir.",Difficulty.KOLAY,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Hem bitkilerle hem de etle beslenen canlılara omnivor denir.",Difficulty.KOLAY,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Vücudumuzun dik durmasını sağlayan sert yapıların oluşturduğu sisteme iskelet sistemi denir.",Difficulty.KOLAY,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Kanda oksijen taşıyan kırmızı renkli hücrelere trombosit denir.",Difficulty.KOLAY,Category.FKB,"Y"));
+
+        bank.addQuestion(new TrueFalseQuestion("Düzgün çembersel hareket yapan bir cisim için 'cisme etki eden net kuvvet sıfırdır.' denebilir.",Difficulty.ORTA,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Havası alınmış bir ortamda aynı yükseklikten serbest bırakılan bir tüy ve bir demir bilye aynı sürede ve aynı hızla yere çarpar.",Difficulty.ORTA,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Isıca yalıtılmış bir kapta, 0°C'deki suyun içine 0°C'de bir parça buz atılıyor. Isıl denge sağlandığında buzun bir kısmı erir.",Difficulty.ORTA,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Akışkanların basıncı ile ilgili Bernoulli ilkesine göre, bir akışkanın hızının arttığı yerde basıncı basınç artar.",Difficulty.ORTA,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Periyodik tabloda aynı periyotta soldan sağa gidildikçe atom yarıçapı ve iyonlaşma enerjisi genellikle yarıçap azalır, iyonlaşma enerjisi artar.",Difficulty.ORTA,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("CO2 (Karbondioksit) apolar olduğu halde polar kovalent bağ içerir.",Difficulty.ORTA,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("HCl suda çözündüğünde ortamın pH değerini artırır.",Difficulty.ORTA,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Bir hayvan hücresi hipotonik (az yoğun) bir ortama konulursa su alarak şişer ve patlayabilir (Hemoliz).",Difficulty.ORTA,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Mayoz bölünmenin Profaz I evresinde gerçekleşen ve genetik çeşitliliği artıran olay krossing-over (Parça değişimi)'dır.",Difficulty.ORTA,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Sinir hücrelerinde (nöronlarda) impuls iletim hızını artıran faktörlerden biri uyarı şiddetinin azalmasıdır.",Difficulty.ORTA,Category.FKB,"Y"));
+
+        bank.addQuestion(new TrueFalseQuestion("Aynı maddeden yapılmış X ve Y sarkaçlarından X'in ip boyu Y'nin ip boyunun 4 katıdır. X sarkacının periyodu T ise, Y sarkacının periyodu T/2'dir.",Difficulty.ZOR,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Fotoelektrik olayda, katot yüzeyine düşürülen ışığın şiddeti artırıldığında (frekans sabit kalmak şartıyla) kopan elektronların maksimum kinetik enerjisi artarması beklenir.",Difficulty.ZOR,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Yüklü iletken bir kürenin içindeki herhangi bir noktada elektrik alan E=0 ve elektriksel potansiyel V=0'dır.",Difficulty.ZOR,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Dünya çevresinde eliptik yörüngede dolanan bir uydunun Dünya'ya en yakın olduğu noktada (Enberi) çizgisel hızın en büyük olduğu noktadır.",Difficulty.ZOR,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("1 mol CH4 (Metan) gazının yanması sonucu oluşan ürünler ve miktarları 1 mol CO2 ve 2 mol H2O şeklindedir.",Difficulty.ZOR,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Gazların difüzyon hızı ile ilgili Graham yasasına göre, molekül kütlesi 16 olan CH4 gazı, molekül kütlesi 64 olan SO2 gazına göre 2 kat daha hızlı yayılır",Difficulty.ZOR,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("KMnO4 bileşiğinde Mangan (Mn) elementinin yükseltgenme basamağı +5'tir.",Difficulty.ZOR,Category.FKB,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("İskelet kaslarının kasılması sırasında (Huxley'in Kayan İplikler Modeli), sarkomerde boyu değişmeyen yapı A bandıdır.",Difficulty.ZOR,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("X'e bağlı çekinik taşınan bir özellik (örneğin renk körlüğü) için, taşıyıcı bir anne ile sağlıklı bir babanın kız çocuklarının hasta olma ihtimali %0'dır.",Difficulty.ZOR,Category.FKB,"D"));
+        bank.addQuestion(new TrueFalseQuestion("İnsan dolaşım sisteminde, doku sıvısının miktarının artması (ödem oluşumu) kanın ozmotik basıncının artması sonucunda gerçekleşir.",Difficulty.ZOR,Category.FKB,"Y"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki kelimelerden hangisinin yazımı yanlıştır?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Yanlız","Herkes","Tren","Spor"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("'Siyah' kelimesinin eş anlamlısı aşağıdakilerden hangisidir?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Kırmızı","Kara","Ak","Beyaz"},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinin sonuna soru işareti (?) konulmalıdır?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Eve ne zaman geleceksin","Pazardan elma, armut aldım","Bugün hava çok güzel","Ah, elim yandı"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki kelimelerden hangisi büyük ünlü uyumuna uymaz?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Çiçek","Gözlük","Kalem","Masa"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hangi kelime özel isimdir ve her zaman büyük harfle başlamalıdır?",Difficulty.KOLAY,Category.TURKCE,new String[]{"okul","ev","ankara","kedi"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("'Kitap' kelimesine '-cı' eki getirilirse yeni anlamı ne olur?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Kitaplık","Kütüphane","Kitap okuyan kişi","Kitap satan kişi"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki kelimelerden hangisi eş sesli (sesteş) bir kelimedir?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Yüz","Masa","Kalem","Defter"},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("'Öğrenci' kelimesi kaç hecelidir?",Difficulty.KOLAY,Category.TURKCE,new String[]{"1","2","4","3"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Soru eki olan '-mi / -mı' nasıl yazılır?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Kendisinden önceki kelimeye bitişik yazılır.","Cümlenin başında yazılır.","Kendisinden önceki kelimeden ayrı yazılır.","Kesme işaretiyle ayrılır."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("'Kırmızı elma çok lezzetliydi.' cümlesindeki sıfat (ön ad) hangisidir?",Difficulty.KOLAY,Category.TURKCE,new String[]{"Kırmızı","Elma","Lezzetliydi","Çok"},"A"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'ki' bağlacının yazımıyla ilgili bir yanlışlık yapılmıştır?",Difficulty.ORTA,Category.TURKCE,new String[]{"Oysaki ben ona her şeyi anlatmıştım.","Baktım ki işler yolunda gitmiyor, müdahale ettim.","Mademki gelmeyecektin, neden haber vermedin?","Öyle bir geçer zamanki ne olduğunu anlayamazsın."},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'virgül' (,) diğerlerinden farklı bir görevde kullanılmıştır?",Difficulty.ORTA,Category.TURKCE,new String[]{"Pazardan elma, armut, portakal ve muz aldık.","Fırtına çıktı, ağaçlar devrildi, elektrikler kesildi.","Sessiz, sakin, huzurlu bir kasabaydı burası.","Kitaplarını, defterlerini, kalemlerini çantasına koydu."},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("'Küçük, ağacın arkasına saklanmıştı.' cümlesindeki anlatım bozukluğunun veya anlam belirsizliğinin giderilmesi için ne yapılmalıdır?",Difficulty.ORTA,Category.TURKCE,new String[]{"'Ağacın' kelimesi yerine 'çalının' kelimesi getirilmeli.","'Küçük' sözcüğünden sonra virgül konulmalı.","Cümlenin sonuna ünlem işareti konulmalı.","'Saklanmıştı' yerine 'gizlenmişti' yazılmalı."},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'ünlü daralmesi'ne örnek bir kullanım vardır?",Difficulty.ORTA,Category.TURKCE,new String[]{"Her şeyi biliyor.","Çocuklar parkta koşuyor.","Seni bekliyorum durakta.","Bize gelecek misin?"},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hangi cümlede 'nesne' (belirtili veya belirtisiz) kullanılmamıştır?",Difficulty.ORTA,Category.TURKCE,new String[]{"Öğretmen soruları dağıttı.","Sabahları süt içerim.","Babam gazeteyi okuyor.","Kardeşim erkenden uyudu."},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'sebep-sonuç' (neden-sonuç) ilişkisi vardır?",Difficulty.ORTA,Category.TURKCE,new String[]{"Akşamları kitap okumayı çok severim.","Düzenli çalışırsan başarılı olursun.","Seni görmek için ta İzmir'den geldim.","Yağmur yağdığı için maç iptal edildi."},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hangi cümlede 'fiilimsi' (eylemsi) kullanılmamıştır?",Difficulty.ORTA,Category.TURKCE,new String[]{"Dün akşam sinemaya gittik.","Koşan çocuk yere düştü.","Eve gelince beni ara.","Kitap okumak en güzel alışkanlıktır."},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'özne', sözde öznedir?",Difficulty.ORTA,Category.TURKCE,new String[]{"Kedi, minderde uyuyor.","Rüzgar şiddetli esiyordu.","Cadde güzelce temizlendi.","Ahmet, camı kırdı."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("'Sarı' kelimesi hangi cümlede yüklem görevindedir?",Difficulty.ORTA,Category.TURKCE,new String[]{"Ağaçların yaprakları sarı görünüyor.","Sarıyı diğer renklerden ayırır.","Sarı saçlarını rüzgara savurdu.","En sevdiği renk sarıydı."},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdakilerden hangisi bir 'kurallı birleşik sıfat' değildir?",Difficulty.ORTA,Category.TURKCE,new String[]{"Kırmızı başlıklı kız","Mavi gömlek","Salonun geniş penceresi","Geniş bahçeli ev"},"B"));
+
+        bank.addQuestion(new MultipleChoiceQuestion("'Yalnız' sözcüğü aşağıdaki cümlelerin hangisinde edat (ilgeç) görevinde kullanılmıştır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Yalnız taş, duvar olmaz.","Adam parkta yalnız oturuyordu.","Sana yardım ederim yalnız dediklerimi yapacaksın.","Sana yardım ederim yalnız dediklerimi yapacaksın."},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde anlatım bozukluğu vardır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Bahçeye ektiği fidanlar meyve vermeye başladı.","Derslerine düzenli çalışması başarısını artırdı.","Bu zorluklara nasıl göğüs gerdiğini anlamadım.","Yeni aldığı kitabı bir solukta okudu."},"A"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde yüklem 'edilgen' çatılıdır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Öğretmen, soruyu bilen öğrenciye baktı.","Çocuklar bahçede neşeyle koşuştu.","Bulaşıklar özenle yıkandı.","Kadın, aynanın karşısında süslendi."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki birleşik fiillerden hangisinin yazımı yanlıştır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Zannetmek","Arz etmek","Seyretmek","Terketmek"},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Hangi cümlede 'virgül' (,) kaldırılırsa cümlenin anlamı değişir?",Difficulty.ZOR,Category.TURKCE,new String[]{"Akşam, yine akşam, yine akşam...","Genç, doktora derdini anlatmaya çalışıyordu.","Kitaplarını, defterlerini çantasına koydu.","Ankara, Türkiye'nin başkentidir."},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'adlaşmış sıfat-fiil' kullanılmıştır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Koşan çocuklar çok yoruldu.","Yakacak odunumuz kalmadı.","Gelen gideni aratır.","Danışma masasından bilgi alabilirsiniz."},"C"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'zincirleme isim tamlaması' vardır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Kırmızı kalemimin ucu kırıldı.","Evin bahçe kapısı dün gece kırılmış.","Tahta kapı rüzgardan açıldı.","Şehrin gürültüsü insanı yoruyor."},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'öge eksikliğinden' kaynaklanan bir anlatım bozukluğu vardır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Hiçbir zaman yalan söylememelisin.","Kitap okumayı severim, her zaman özen gösteririm.","Onu gördüm ve selam verdim.","Dün akşam sinemaya gittik."},"B"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdakilerin hangisinde noktalı virgül (;) yanlış kullanılmıştır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Seni çok seviyorum; ama sana güvenemiyorum.","Pazardan elma, armut, muz; domates, biber, patlıcan aldım.","At ölür, meydan kalır; yiğit ölür, şan kalır.","Ahmet; bugün okula gelmedi."},"D"));
+        bank.addQuestion(new MultipleChoiceQuestion("Aşağıdaki cümlelerin hangisinde 'mecaz-ı mürsel' (ad aktarması) vardır?",Difficulty.ZOR,Category.TURKCE,new String[]{"Rüzgarın hüzünlü şarkısını dinledik.","Tüm stadyum gol diye ayağa kalktı.","Bereketli topraklar üzerinde güneş parlıyordu.","Aslanlarımız sahaya çıktı."},"B"));
+
+        bank.addQuestion(new TrueFalseQuestion("Türk alfabesinde toplam 29 harf vardır.",Difficulty.KOLAY,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Herkez' kelimesinin yazımı doğrudur.",Difficulty.KOLAY,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Cümlelerin sonuna genellikle nokta (.) konur.",Difficulty.KOLAY,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Siyah' ve 'Kara' kelimeleri zıt anlamlıdır.",Difficulty.KOLAY,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Özel isimler (örneğin insan isimleri, şehir adları) her zaman büyük harfle başlar.",Difficulty.KOLAY,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Okul' kelimesi 3 hecelidir.",Difficulty.KOLAY,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Gelmek' ve 'Gitmek' kelimeleri zıt anlamlıdır",Difficulty.KOLAY,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Şöför' kelimesinin doğru yazımı 'Şoför' şeklindedir.",Difficulty.KOLAY,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Yüz' kelimesi eş sesli (sesteş) bir kelimedir.",Difficulty.KOLAY,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'TDK'nin' yazımı yanlıştır, doğrusu 'TDK'nın' şeklinde olmalıdır.",Difficulty.KOLAY,Category.TURKCE,"Y"));
+
+        bank.addQuestion(new TrueFalseQuestion("'Oysaki' kelimesindeki 'ki' bağlacı, kural dışı olarak bitişik yazılır.",Difficulty.ORTA,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Her şey' kelimesi bitişik yazılır.",Difficulty.ORTA,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Ölçü birimlerinin kısaltmalarına (kg, cm, m) nokta konmaz.",Difficulty.ORTA,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Orijinal' kelimesi, 'Orjinal' şeklinde yazılır.",Difficulty.ORTA,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Art arda' ikilemesi bitişik yazılır.",Difficulty.ORTA,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Sert ünsüzle biten sayıya gelen ekler sertleşmez. (Örneğin: 1975'de)",Difficulty.ORTA,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Vazgeçmek' birleşik fiili bitişik yazılır.",Difficulty.ORTA,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("Cümle içinde virgüllerle ayrılmış tür veya takımları ayırmak için noktalı virgül (;) kullanılır.",Difficulty.ORTA,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Unvan' kelimesi 'Ünvan' şeklinde yazılmalıdır.",Difficulty.ORTA,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Kılavuz' ve 'Tıraş' kelimelerinde 'ı' harfi bulunur.",Difficulty.ORTA,Category.TURKCE,"D"));
+
+        bank.addQuestion(new TrueFalseQuestion("Özel isimlere gelen yapım ekleri kesme işaretiyle ayrılır. (Örneğin: Türk'lük)",Difficulty.ZOR,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Zarafet' kelimesi 'Zerafet' şeklinde yazılmalıdır.",Difficulty.ZOR,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Terk etmek' birleşik fiili ayrı yazılır.",Difficulty.ZOR,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Mütevazi' kelimesi 'alçak gönüllü' anlamına gelir.",Difficulty.ZOR,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("Özel isimlere gelen yapım eklerinden sonra gelen çekim ekleri kesme işaretiyle ayrılır.",Difficulty.ZOR,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Yanı sıra', 'Peşi sıra', 'Ardı sıra' gibi sözler ayrı yazılır.",Difficulty.ZOR,Category.TURKCE,"D"));
+        bank.addQuestion(new TrueFalseQuestion("'Entelektüel' kelimesi 'Entellektüel' şeklinde çift 'l' ile yazılır.",Difficulty.ZOR,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'İnisiyatif' kelimesi 'İnsiyatif' şeklinde, 'i' düşürülerek yazılır.",Difficulty.ZOR,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Tıraş' kelimesinde 'ı' harfi bulunmaz, 'Traş' diye yazılır." ,Difficulty.ZOR,Category.TURKCE,"Y"));
+        bank.addQuestion(new TrueFalseQuestion("'Yurt içi' ve 'Yurt dışı' kelimeleri bitişik yazılır.",Difficulty.ZOR,Category.TURKCE,"Y"));
+
+        while (true) {
+            System.out.println("\n=================================");
+            System.out.println("   SINAV SİSTEMİNE HOŞ GELDİNİZ  ");
+            System.out.println("=================================");
+            System.out.print("1- Sınava Başla\n2- Sıralamayı (Derece) Gör\n3- Çıkış\nSeçiminiz: ");
+            int choice = scanner.nextInt();
+
+            if (choice == 3) break;
+
+            if (choice == 2) {
+                if(leaderboard.isEmpty()) System.out.println("Henüz kayıtlı skor yok.");
+
+                Collections.sort(leaderboard);
+                System.out.println("\n--- DERECE LİSTESİ ---");
+                System.out.printf("%-5s %-15s %-10s %-10s %-10s\n", "Sıra", "İsim", "Kategori", "Puan", "Süre");
+                for (int i = 0; i < leaderboard.size(); i++) {
+                    String[] data = leaderboard.get(i).toCSV().split(",");
+                    System.out.printf("%-5d %-15s %-10s %-10s %-10s\n", (i+1), data[0], data[2], data[3], data[4]+"sn");
+                }
+                continue;
+            }
+
+            System.out.print("Adınız: ");
+            String name = scanner.next();
+            System.out.print("Öğrenci No: ");
+            String id = scanner.next();
+
+            System.out.println("Kategori: 1-MATEMATIK, 2-FIZIK,KIMYA,BIYOLOJI, 3-TURKCE");
+            int catSecim = scanner.nextInt();
+            if(catSecim < 1 || catSecim > 3) catSecim = 1;
+            Category selectedCat = Category.values()[catSecim - 1];
+
+            System.out.println("Zorluk: 1-KOLAY, 2-ORTA, 3-ZOR");
+            int diffSecim = scanner.nextInt();
+            if(diffSecim < 1 || diffSecim > 3) diffSecim = 1;
+            Difficulty selectedDiff = Difficulty.values()[diffSecim - 1];
+
+            System.out.print("Çoktan Seçmeli Soru Sayısı: ");
+            int mcCount = scanner.nextInt();
+            System.out.print("Doğru/Yanlış Soru Sayısı: ");
+            int tfCount = scanner.nextInt();
+
+            System.out.print("Sınav süresi kaç DAKİKA olsun?: ");
+            int timeLimitMinutes = scanner.nextInt();
+
+            int timeLimitSeconds = timeLimitMinutes * 60;
+
+            Student currentStudent = new Student(name, id, selectedCat);
+            Quiz quiz = new Quiz(currentStudent, timeLimitSeconds);
+
+            quiz.addQuestions(bank.getFilteredQuestions(selectedCat, selectedDiff, MultipleChoiceQuestion.class, mcCount));
+            quiz.addQuestions(bank.getFilteredQuestions(selectedCat, selectedDiff, TrueFalseQuestion.class, tfCount));
+
+            quiz.start();
+
+            leaderboard.add(currentStudent);
+        }
+    }
+}
